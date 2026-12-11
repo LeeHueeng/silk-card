@@ -1,6 +1,6 @@
 {
   "name": "silk-card",
-  "version": "0.9.0",
+  "version": "0.10.3",
   "description": "Buttery-smooth card suite for Home Assistant — 192 cards, visual editors, one design language",
   "type": "module",
   "license": "MIT",

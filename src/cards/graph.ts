@@ -234,7 +234,8 @@ export class SilkCard extends LitElement {
     const t0 = performance.now();
     const duration = 420;
     const step = (now: number) => {
-      const p = Math.min((now - t0) / duration, 1);
+      // rAF reports the frame's start, which can predate the t0 read above.
+      const p = Math.min(Math.max((now - t0) / duration, 0), 1);
       const e = easeOutCubic(p);
       for (let i = 0; i < target.length; i++) {
         const src = from[i];
@@ -256,7 +257,9 @@ export class SilkCard extends LitElement {
     const t0 = performance.now();
     const duration = 900;
     const step = (now: number) => {
-      const p = Math.min((now - t0) / duration, 1);
+      // rAF reports the frame's start, which can predate the t0 read above; an
+      // unclamped negative p drew the clip <rect> with a negative width.
+      const p = Math.min(Math.max((now - t0) / duration, 0), 1);
       this._drawProgress = easeOutQuart(p);
       if (p < 1) this._animId = requestAnimationFrame(step);
     };

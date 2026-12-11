@@ -29,6 +29,12 @@ export interface SilkApplianceCardConfig extends LovelaceCardConfig {
   program?: string;
   /** States that mean "cycle over". Default finished/complete/done/ready. */
   done_states?: string[];
+  /**
+   * The smart plug (or relay) the machine is wired through. While it is off
+   * the machine has no power, so its own sensors going dark is expected: the
+   * card then reads as off instead of unavailable.
+   */
+  outlet?: string;
   /** Accent override (YAML). */
   color?: string;
 }
@@ -131,6 +137,7 @@ registerEditor(
         { name: 'program', selector: { entity: { domain: ['sensor', 'select'] } } },
         { name: 'remaining', selector: { entity: { domain: ['sensor'] } } },
         { name: 'finish_at', selector: { entity: { domain: ['sensor'] } } },
+        { name: 'outlet', selector: { entity: { domain: ['switch', 'input_boolean'] } } },
       ],
     },
     {
@@ -164,6 +171,7 @@ registerEditor(
     program: '코스',
     remaining: '남은 시간',
     finish_at: '종료 시각',
+    outlet: '전원 콘센트(스위치)',
     power_threshold: '동작 판단 전력(W)',
     done_states: '완료 상태 값',
     color: '강조 색상',
@@ -319,6 +327,8 @@ export class SilkApplianceCard extends LitElement {
     const config = this._config;
     const hass = this.hass;
     if (!config || !hass) return 'idle';
+    // No power, no cycle — whatever a cloud sensor still remembers.
+    if (this._unpowered()) return 'idle';
     const watts = powerWatts(config.power ? hass.states[config.power] : undefined);
     const threshold = Number(config.power_threshold ?? DEFAULT_POWER_THRESHOLD);
     const busy = Number.isFinite(watts) && watts > threshold;
@@ -387,10 +397,19 @@ export class SilkApplianceCard extends LitElement {
     return `done ${new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(target)} ${time}`;
   }
 
+  /** True while the configured outlet is known to be switched off. */
+  private _unpowered(): boolean {
+    const id = this._config?.outlet;
+    return !!id && this.hass?.states[id]?.state === 'off';
+  }
+
   /** True only when every entity the card was given has gone dark. */
   private _allUnavailable(): boolean {
     const hass = this.hass;
     if (!hass) return false;
+    // Behind a switched-off outlet the sensors are dark because the machine is
+    // off, not because it is lost.
+    if (this._unpowered()) return false;
     const tracked = this._tracked();
     return tracked.length > 0 && tracked.every((id) => isUnavailable(hass.states[id]));
   }
@@ -447,6 +466,8 @@ export class SilkApplianceCard extends LitElement {
     const stateObj = config.state ? hass.states[config.state] : undefined;
     const powerObj = config.power ? hass.states[config.power] : undefined;
     const programObj = config.program ? hass.states[config.program] : undefined;
+    const outletObj = config.outlet ? hass.states[config.outlet] : undefined;
+    const unpowered = this._unpowered();
     const unavailable = this._allUnavailable();
 
     const verdict: Verdict = unavailable ? 'idle' : this._verdict();
@@ -458,7 +479,10 @@ export class SilkApplianceCard extends LitElement {
       : accentFor(stateObj ?? powerObj, config.color);
 
     const program =
-      programObj && !isUnavailable(programObj) && !NO_PROGRAM.has(normalize(programObj.state))
+      !unpowered &&
+      programObj &&
+      !isUnavailable(programObj) &&
+      !NO_PROGRAM.has(normalize(programObj.state))
         ? capitalize(stateText(hass, programObj))
         : undefined;
 
@@ -472,13 +496,16 @@ export class SilkApplianceCard extends LitElement {
           : undefined;
     const machineText =
       stateObj && !isUnavailable(stateObj) ? capitalize(stateText(hass, stateObj)) : undefined;
-    const line = unavailable
-      ? 'Unavailable'
-      : finished
-        ? 'Ready to unload'
-        : running
-          ? (timing ?? machineText ?? 'Running')
-          : (machineText ?? 'Idle');
+    // Unpowered, the outlet speaks for the machine (in the user's language).
+    const line = unpowered
+      ? capitalize(stateText(hass, outletObj!))
+      : unavailable
+        ? 'Unavailable'
+        : finished
+          ? 'Ready to unload'
+          : running
+            ? (timing ?? machineText ?? 'Running')
+            : (machineText ?? 'Idle');
 
     // A determinate bar needs both ends of the story: what is left, and of what.
     const total = this._totalS;

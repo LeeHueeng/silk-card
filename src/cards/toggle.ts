@@ -226,6 +226,18 @@ export class SilkToggleCard extends LitElement {
   static styles = [
     silkControlStyles,
     css`
+      /* Two toggles share a row in a sections view, which leaves each one about
+         170px: after the 42px icon and the 46px switch the name had ~35px and
+         read as "Ki…". The switch already carries the state, so on a narrow
+         card the icon yields and the name gets its room back. */
+      :host {
+        container-type: inline-size;
+      }
+      @container (max-width: 229px) {
+        .icon {
+          display: none;
+        }
+      }
       .switch {
         flex: none;
         position: relative;
