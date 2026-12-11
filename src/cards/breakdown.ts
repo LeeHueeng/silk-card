@@ -2,7 +2,7 @@ import { LitElement, html, css, nothing, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { HomeAssistant, HassEntity, LovelaceCardConfig } from '../types';
 import { silkControlStyles } from '../shared/base';
-import { isUnavailable, moreInfo, haptic } from '../shared/service';
+import { isUnavailable, isActive, moreInfo, haptic, toggleEntity } from '../shared/service';
 import { accentFor } from '../shared/color';
 import { EntityItem, entityListSelector, normalizeEntityList } from '../shared/list';
 import { registerListEditor } from '../shared/listeditor';
@@ -19,10 +19,12 @@ export interface BreakdownDevice extends EntityItem {
   entity: string;
   name?: string;
   icon?: string;
+  /** A switch/light/fan/input_boolean the row can toggle — the plug behind the sensor. */
+  switch?: string;
 }
 
 export interface SilkBreakdownCardConfig extends LovelaceCardConfig {
-  /** The devices to rank: bare ids from the picker, or {entity, name?, icon?}. */
+  /** The devices to rank: bare ids from the picker, or {entity, name?, icon?, switch?}. */
   devices: (string | BreakdownDevice)[];
   /** Whole-house energy-today sensor; its remainder becomes the "Other" bar. */
   unaccounted?: string;
@@ -72,6 +74,7 @@ interface BreakdownRow {
   entity: string;
   name: string;
   icon?: string;
+  switch?: string;
   value: number | null;
   /** True for the muted remainder bar, which carries no accent. */
   other: boolean;
@@ -120,7 +123,7 @@ export class SilkBreakdownCard extends LitElement {
   public setConfig(config: SilkBreakdownCardConfig): void {
     if (!Array.isArray(config.devices) || config.devices.length === 0) {
       throw new Error(
-        'silk-breakdown-card: `devices` must be a non-empty list of entity ids or {entity, name?, icon?}'
+        'silk-breakdown-card: `devices` must be a non-empty list of entity ids or {entity, name?, icon?, switch?}'
       );
     }
     // Either shape is legal — 'sensor.a' from the picker, {entity, …} from
@@ -129,6 +132,10 @@ export class SilkBreakdownCard extends LitElement {
       const entity = typeof device === 'string' ? device : device?.entity;
       if (typeof entity !== 'string' || !entity.includes('.')) {
         throw new Error('silk-breakdown-card: every device needs an `entity`');
+      }
+      const sw = typeof device === 'string' ? undefined : device?.switch;
+      if (sw !== undefined && (typeof sw !== 'string' || !sw.includes('.'))) {
+        throw new Error('silk-breakdown-card: `switch` must be an entity id');
       }
     }
     if (config.unaccounted !== undefined && typeof config.unaccounted !== 'string') {
@@ -168,6 +175,7 @@ export class SilkBreakdownCard extends LitElement {
           (stateObj?.attributes.friendly_name as string | undefined) ??
           device.entity,
         icon: device.icon,
+        switch: (device as BreakdownDevice).switch,
         value: numericState(stateObj),
         other: false,
       };
@@ -221,6 +229,39 @@ export class SilkBreakdownCard extends LitElement {
     moreInfo(this, entityId);
   }
 
+  private _onRowKey(ev: KeyboardEvent, entityId: string): void {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    ev.preventDefault();
+    this._onRowClick(ev, entityId);
+  }
+
+  private _onSwitchClick(ev: Event, entityId: string): void {
+    ev.stopPropagation();
+    if (!this.hass) return;
+    haptic(this);
+    toggleEntity(this.hass, entityId);
+  }
+
+  /** The row's switch, or an empty slot so the value column stays aligned. */
+  private _renderSwitch(row: BreakdownRow): TemplateResult {
+    const stateObj = row.switch ? this.hass?.states[row.switch] : undefined;
+    if (!row.switch || !stateObj) return html`<span class="swslot"></span>`;
+    const active = isActive(stateObj);
+    const entityId = row.switch;
+    return html`
+      <button
+        class="sw ${active ? 'checked' : ''}"
+        role="switch"
+        aria-checked=${active ? 'true' : 'false'}
+        aria-label=${`Toggle ${row.name}`}
+        .disabled=${isUnavailable(stateObj)}
+        @click=${(ev: Event) => this._onSwitchClick(ev, entityId)}
+      >
+        <span class="thumb"></span>
+      </button>
+    `;
+  }
+
   private _renderRow(
     row: BreakdownRow,
     rank: number,
@@ -230,7 +271,9 @@ export class SilkBreakdownCard extends LitElement {
     unit: string,
     /** True when any device has an icon: the slot is kept on every row so the
         name column stays on one vertical line. */
-    iconColumn: boolean
+    iconColumn: boolean,
+    /** Same for the switch: an empty slot keeps the value column aligned. */
+    switchColumn: boolean
   ): TemplateResult {
     const value = row.value;
     const width = value !== null && max > 0 ? Math.max((value / max) * 100, value > 0 ? 1.5 : 0) : 0;
@@ -244,11 +287,14 @@ export class SilkBreakdownCard extends LitElement {
     const title = `${row.name} · ${valueText} ${unit}${share}`;
 
     return html`
-      <button
+      <div
         class="row ${value === null ? 'unreadable' : ''}"
+        role="button"
+        tabindex="0"
         title=${title}
         aria-label=${title}
         @click=${(ev: Event) => this._onRowClick(ev, row.entity)}
+        @keydown=${(ev: KeyboardEvent) => this._onRowKey(ev, row.entity)}
       >
         ${iconColumn
           ? html`<span class="rowicon"
@@ -263,7 +309,8 @@ export class SilkBreakdownCard extends LitElement {
           ></span>
         </span>
         <span class="val">${valueText}</span>
-      </button>
+        ${switchColumn ? this._renderSwitch(row) : nothing}
+      </div>
     `;
   }
 
@@ -290,6 +337,7 @@ export class SilkBreakdownCard extends LitElement {
     const accent = accentFor(hass.states[first], config.color);
     const ranked = rows.filter((row) => !row.other).length;
     const iconColumn = rows.some((row) => !!row.icon);
+    const switchColumn = rows.some((row) => !!row.switch);
 
     return html`
       <ha-card
@@ -313,7 +361,7 @@ export class SilkBreakdownCard extends LitElement {
         </div>
         <div class="rows">
           ${rows.map((row, i) =>
-            this._renderRow(row, row.other ? ranked : i, ranked, max, total, unit, iconColumn)
+            this._renderRow(row, row.other ? ranked : i, ranked, max, total, unit, iconColumn, switchColumn)
           )}
         </div>
       </ha-card>
@@ -357,6 +405,7 @@ export class SilkBreakdownCard extends LitElement {
         display: flex;
         align-items: center;
         gap: 8px;
+        box-sizing: border-box;
         width: 100%;
         flex: 1 1 0;
         min-height: 18px;
@@ -430,6 +479,49 @@ export class SilkBreakdownCard extends LitElement {
         text-align: right;
         color: var(--primary-text-color);
         font-variant-numeric: tabular-nums;
+      }
+      .swslot {
+        flex: none;
+        width: 34px;
+      }
+      /* A compact cousin of the toggle card's switch: 20px tall so it sits
+         inside a 30px row without stretching it. */
+      .sw {
+        flex: none;
+        position: relative;
+        width: 34px;
+        height: 20px;
+        border: none;
+        border-radius: 999px;
+        padding: 2px;
+        cursor: pointer;
+        display: block;
+        background: rgba(var(--rgb-primary-text-color, 127, 127, 127), 0.15);
+        transition: background 200ms ease;
+      }
+      .sw.checked {
+        background: var(--silk-accent);
+      }
+      .sw:disabled {
+        cursor: default;
+        opacity: 0.4;
+      }
+      .sw:focus-visible {
+        outline: 2px solid color-mix(in srgb, var(--silk-accent) 70%, transparent);
+        outline-offset: 2px;
+      }
+      .sw .thumb {
+        display: block;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: var(--card-background-color, #fff);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+        transform: translateX(0);
+        transition: transform 200ms var(--silk-ease-out);
+      }
+      .sw.checked .thumb {
+        transform: translateX(14px);
       }
       .unavailable .rows {
         opacity: 0.45;

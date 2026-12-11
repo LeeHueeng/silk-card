@@ -46,6 +46,11 @@ const PULSE_MS = 250;
 const IDLE_STATES = new Set([
   'idle',
   'off',
+  // LG ThinQ enum sensors report a switched-off machine as `power_off` and a
+  // ready one as `initial`; neither is a cycle, so neither is "running".
+  'power_off',
+  'poweroff',
+  'initial',
   'standby',
   'stopped',
   'paused',
